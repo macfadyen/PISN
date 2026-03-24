@@ -14,4 +14,6 @@ end
     include("test_burning.jl")
     include("test_gravity.jl")
     include("test_hydrostatic.jl")
+    include("test_detonation.jl")
+    include("test_pisn_1d.jl")
 end

@@ -70,7 +70,7 @@ export fill_ghosts!, rk3_step!, allocate_work_buffers, evolve!
 # Initial conditions
 export sod_r_ic, sod_z_ic, sedov_ic, rt_ic, rotating_polytrope_ic
 export smooth_advect_ic, smooth_advect_exact
-export pisn_analytic_ic
+export pisn_analytic_ic, detonation_z_ic
 
 # I/O and diagnostics
 export snapshot_filename, write_snapshot, read_snapshot, diagnostics

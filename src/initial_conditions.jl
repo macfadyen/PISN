@@ -393,6 +393,75 @@ Analytic non-rotating PISN progenitor IC using an n=3 Lane-Emden density profile
 Requires grid.gamma ≤ 0 (Stage 1 EOS mode) for consistent thermodynamics.
 The function uses Stage 1 EOS regardless of grid.gamma to set internal energy.
 """
+# ---------------------------------------------------------------------------
+# 8. 1D detonation in z-direction (Phase 2h)
+#
+# Sets up a planar detonation IC to test burning-hydro coupling.
+# Left N_hot cells: hot burned ash (ξ_O=0, T=T_hot).
+# Right cells: cold unburned oxygen fuel (ξ_O=1, T=T_fuel < T_floor → no pre-burning).
+#
+# The high pressure ratio (igniter vs fuel) launches a strong shock that heats the
+# fuel above the activation temperature, triggering self-sustaining nuclear burning.
+#
+# CJ speed (strong detonation, γ_eff ≈ 5/3 at T_fuel):
+#   D_CJ ≈ sqrt(2*(γ²-1)*q_O) ≈ 1.3×10⁹ cm/s for q_O=5×10¹⁷ erg/g, γ=5/3.
+#
+# Pair a lowered T_a_O (e.g. 2×10⁹ K) with BurningParams so the shock at
+# T₂ ~ 7×10⁹ K exceeds the activation threshold.
+#
+# Reference: CLAUDE_PISN.md §5, Phase 2h.
+
+"""
+    detonation_z_ic(grid; rho_fuel=1e7, T_fuel=2e8, T_hot=4e10,
+                    N_hot=25, xi_O_fuel=1.0) → U
+
+1D detonation IC in the z-direction. Uses Stage 1 EOS (requires grid.gamma ≤ 0).
+
+- Left N_hot interior cells (j ≤ NG+N_hot): hot burned ash (T=T_hot, ξ_O=0).
+- Right cells: cold unburned oxygen fuel (T=T_fuel, ξ_O=xi_O_fuel).
+- Both regions have density rho_fuel. v_r = v_z = v_φ = 0 everywhere.
+
+For Phase 2h CJ speed verification, use a grid with large r_min (e.g. 1e11 cm)
+so the cylindrical terms 1/r are negligible and the problem is effectively 1D in z.
+Pair with BurningParams(T_a_O=2e9, T_floor=5e8) so that the shock temperature
+T₂ ~ 7×10⁹ K triggers rapid burning while cold fuel (T=2e8 K) does not burn.
+"""
+function detonation_z_ic(grid::CylGrid{T};
+                          rho_fuel::T  = T(1e7),
+                          T_fuel::T    = T(2e8),
+                          T_hot::T     = T(4e10),
+                          N_hot::Int   = 25,
+                          xi_O_fuel::T = one(T)) where {T}
+    nr, nz = grid.nr, grid.nz
+    nr_g, nz_g = nr + 2*NG, nz + 2*NG
+    U = zeros(T, NQ, nr_g, nz_g)
+
+    j_ignite = NG + N_hot   # last igniter column (in 1-indexed j)
+
+    for j in 1:nz_g, i in 1:nr_g
+        if j <= j_ignite
+            # Hot burned ash: ξ_O = 0, ξ_Si = 0 (all Ni56 ash)
+            rho   = rho_fuel
+            T_c   = T_hot
+            xi_O  = zero(T)
+            xi_Si = zero(T)
+        else
+            # Cold unburned oxygen fuel
+            rho   = rho_fuel
+            T_c   = T_fuel
+            xi_O  = xi_O_fuel
+            xi_Si = zero(T)
+        end
+
+        rhoe = internal_energy_density(rho, T_c, xi_O, xi_Si)
+        U[1, i, j] = rho
+        U[5, i, j] = rhoe   # total energy = internal energy (KE = 0)
+        U[6, i, j] = rho * xi_O
+        U[7, i, j] = rho * xi_Si
+    end
+    return U
+end
+
 function pisn_analytic_ic(grid::CylGrid{T};
                            M_He::T      = T(1.6e35),
                            R_He::T      = T(2e10),

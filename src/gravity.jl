@@ -139,6 +139,7 @@ function _compute_gravity!(grav::GravityState{T},
 
     for j in 1:nz_g, i in 1:nr_g
         r = grid.r[i]
+        if r < zero(T); continue; end   # skip axis ghost cells (r<0 → negative dV)
         z = grid.z[j]
         R = sqrt(r^2 + z^2)
         if R < T(1e-10); continue; end

@@ -136,8 +136,10 @@ end
 """
     cfl_dt(U, grid, cfl=0.5; gamma=5/3) → Δt [s]
 
-Compute the CFL-limited timestep from the current conserved state U
-using the ideal-gas sound speed.
+Compute the CFL-limited timestep from the current conserved state U.
+`gamma > 0`: ideal-gas sound speed cs = sqrt(γ P/ρ).
+`gamma ≤ 0`: Stage 1 pair EOS; temperature is recovered via Newton iteration
+             and cs is computed from the full EOS.
 """
 function cfl_dt(U::AbstractArray{T,3}, grid::CylGrid{T},
                 cfl::T=T(0.5);
@@ -148,10 +150,22 @@ function cfl_dt(U::AbstractArray{T,3}, grid::CylGrid{T},
         rho  = U[1, i, j]
         vr   = U[2, i, j] / rho
         vz   = U[3, i, j] / rho
-        rhoe = U[5, i, j] - T(0.5)*rho*(vr^2 + (U[3,i,j]/rho)^2 + (U[4,i,j]/rho)^2)
-        P    = (gamma - one(T)) * rhoe
-        P    = max(P, T(1e-30))
-        cs   = sqrt(gamma * P / rho)
+        vphi = U[4, i, j] / rho
+        rhoe = U[5, i, j] - T(0.5)*rho*(vr^2 + vz^2 + vphi^2)
+        rhoe = max(rhoe, T(1e-30))
+
+        if gamma > zero(T)
+            P  = (gamma - one(T)) * rhoe
+            P  = max(P, T(1e-30))
+            cs = sqrt(gamma * P / rho)
+        else
+            # Stage 1 EOS: recover T from internal energy, then get cs
+            xi_O  = max(U[6, i, j] / rho, zero(T))
+            xi_Si = max(U[7, i, j] / rho, zero(T))
+            temp  = temperature_from_energy(rho, rhoe, xi_O, xi_Si)
+            cs    = sound_speed(rho, temp, xi_O, xi_Si)
+        end
+
         dt_inv = max(dt_inv,
                      (abs(vr) + cs) / grid.dr,
                      (abs(vz) + cs) / grid.dz)
