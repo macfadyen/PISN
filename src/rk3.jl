@@ -1,0 +1,208 @@
+# SSP-RK3 time integrator (Shu-Osher form).
+#
+# Three-stage scheme (Shu & Osher 1988):
+#   U⁽¹⁾ = Uⁿ + Δt L(Uⁿ)
+#   U⁽²⁾ = (3/4) Uⁿ + (1/4) U⁽¹⁾ + (1/4) Δt L(U⁽¹⁾)
+#   Uⁿ⁺¹ = (1/3) Uⁿ + (2/3) U⁽²⁾ + (2/3) Δt L(U⁽²⁾)
+#
+# At each stage: fill ghosts → compute RHS → update → apply floors.
+# The CFL condition for SSP-RK3 is CFL ≤ 1 (we use 0.5 for safety).
+
+"""
+    BoundaryKind
+
+Enum for boundary condition types at each face.
+"""
+@enum BoundaryKind begin
+    BC_AXIS        # r = 0 axis (reflecting, v_r → -v_r, v_φ → -v_φ)
+    BC_OUTFLOW     # zero-gradient extrapolation
+    BC_REFLECT_Z   # equatorial plane (z = 0, reflecting, v_z → -v_z)
+end
+
+"""
+    BoundarySpec
+
+Boundary conditions for the four faces of the 2D cylindrical domain.
+"""
+struct BoundarySpec
+    r_left  :: BoundaryKind   # r = 0  (should be BC_AXIS for axis problems)
+    r_right :: BoundaryKind   # r = r_max
+    z_bot   :: BoundaryKind   # z = z_min
+    z_top   :: BoundaryKind   # z = z_max
+end
+
+BoundarySpec() = BoundarySpec(BC_AXIS, BC_OUTFLOW, BC_OUTFLOW, BC_OUTFLOW)
+
+"""
+    fill_ghosts!(U, grid, bc)
+
+Fill ghost cells on all four faces according to `bc`.
+"""
+function fill_ghosts!(U::AbstractArray{T,3}, grid::CylGrid{T},
+                      bc::BoundarySpec) where {T}
+    backend = KA.get_backend(U)
+    nr, nz = grid.nr, grid.nz
+    ng = NG
+    nr_g = nr + 2*ng
+    nz_g = nz + 2*ng
+
+    # r = 0 (left) ghost
+    if bc.r_left == BC_AXIS
+        _ghost_r_axis_ka!(backend, _WG2)(U, nr, ng; ndrange=(ng, nz_g))
+    else  # outflow
+        _ghost_r_axis_outflow = _ghost_r_outflow_ka!  # reuse outflow kernel reversed
+        # left outflow: ghost at i=k mirrors interior ng+1
+        _ghost_r_left_outflow_ka!(backend, _WG2)(U, ng; ndrange=(ng, nz_g))
+    end
+    KA.synchronize(backend)
+
+    # r = r_max (right) ghost
+    _ghost_r_outflow_ka!(backend, _WG2)(U, nr, ng; ndrange=(ng, nz_g))
+    KA.synchronize(backend)
+
+    # z bottom ghost
+    if bc.z_bot == BC_REFLECT_Z
+        _ghost_z_equator_reflect_ka!(backend, _WG2)(U, ng; ndrange=(nr_g, ng))
+    else
+        _ghost_z_bot_outflow_ka!(backend, _WG2)(U, ng; ndrange=(nr_g, ng))
+    end
+    KA.synchronize(backend)
+
+    # z top ghost
+    _ghost_z_top_outflow_ka!(backend, _WG2)(U, nz, ng; ndrange=(nr_g, ng))
+    KA.synchronize(backend)
+    return nothing
+end
+
+# Left outflow BC (for non-axis problems)
+@kernel function _ghost_r_left_outflow_ka!(U, @Const(ng))
+    k, j = @index(Global, NTuple)
+    @inbounds for q in 1:7
+        U[q, k, j] = U[q, ng+1, j]
+    end
+end
+
+"""
+    rk3_step!(U, U1, U2, dU, Fr, Fz, grid, bc, dt, gamma;
+               rho_floor, P_floor) → nothing
+
+Perform one SSP-RK3 timestep in-place.
+U is updated; U1, U2, dU, Fr, Fz are work buffers of the same size.
+"""
+function rk3_step!(U::AbstractArray{T,3},
+                   U1::AbstractArray{T,3},
+                   U2::AbstractArray{T,3},
+                   dU::AbstractArray{T,3},
+                   Fr::AbstractArray{T,3},
+                   Fz::AbstractArray{T,3},
+                   grid::CylGrid{T},
+                   bc::BoundarySpec,
+                   dt::T,
+                   gamma::T=grid.gamma;
+                   rho_floor::T=T(1e-30),
+                   P_floor::T=T(1e-40)) where {T}
+
+    backend = KA.get_backend(U)
+    nr, nz = grid.nr, grid.nz
+    ng = NG
+    nr_g = nr + 2*ng
+    nz_g = nz + 2*ng
+
+    # --- Stage 1: U1 = U + dt * L(U) ---
+    fill_ghosts!(U, grid, bc)
+    compute_rhs!(dU, U, Fr, Fz, grid, gamma)
+    # U1 = U + dt * dU (interior only)
+    @. U1 = U + dt * dU
+    # Apply floors to interior (broadcast over full array; ghosts reset by fill_ghosts)
+    _apply_floors_ka!(backend, _WG2)(U1, rho_floor, P_floor, gamma;
+                                     ndrange=(nr_g, nz_g))
+    KA.synchronize(backend)
+
+    # --- Stage 2: U2 = (3/4) U + (1/4) U1 + (1/4) dt * L(U1) ---
+    fill_ghosts!(U1, grid, bc)
+    compute_rhs!(dU, U1, Fr, Fz, grid, gamma)
+    @. U2 = T(3)/T(4) * U + T(1)/T(4) * U1 + T(1)/T(4) * dt * dU
+    _apply_floors_ka!(backend, _WG2)(U2, rho_floor, P_floor, gamma;
+                                     ndrange=(nr_g, nz_g))
+    KA.synchronize(backend)
+
+    # --- Stage 3: U = (1/3) U + (2/3) U2 + (2/3) dt * L(U2) ---
+    fill_ghosts!(U2, grid, bc)
+    compute_rhs!(dU, U2, Fr, Fz, grid, gamma)
+    @. U = T(1)/T(3) * U + T(2)/T(3) * U2 + T(2)/T(3) * dt * dU
+    _apply_floors_ka!(backend, _WG2)(U, rho_floor, P_floor, gamma;
+                                     ndrange=(nr_g, nz_g))
+    KA.synchronize(backend)
+    return nothing
+end
+
+# ---------------------------------------------------------------------------
+# Allocate work buffers matching U on the same backend
+
+"""
+    allocate_work_buffers(U) → (U1, U2, dU, Fr, Fz)
+
+Allocate 5 work buffers matching the shape and backend of U.
+Fr has size (NQ, nr+2NG+1, nz+2NG): one extra r-interface per column.
+Fz has size (NQ, nr+2NG, nz+2NG+1): one extra z-interface per row.
+(Both are slightly over-allocated to simplify indexing.)
+"""
+function allocate_work_buffers(U::AbstractArray{T,3}) where {T}
+    s = size(U)
+    U1 = similar(U)
+    U2 = similar(U)
+    dU = similar(U)
+    Fr = similar(U, T, s[1], s[2]+1, s[3])   # extra r-interface
+    Fz = similar(U, T, s[1], s[2],   s[3]+1) # extra z-interface
+    fill!(U1, zero(T));  fill!(U2, zero(T))
+    fill!(dU, zero(T));  fill!(Fr, zero(T));  fill!(Fz, zero(T))
+    return U1, U2, dU, Fr, Fz
+end
+
+# ---------------------------------------------------------------------------
+# Evolve for N steps or until t_end
+
+"""
+    evolve!(U, grid, bc, t_end;
+            cfl=0.5, gamma=5/3,
+            output_every=0,
+            output_fn=nothing,
+            rho_floor=1e-30, P_floor=1e-40) → t_final
+
+Evolve U from t=0 to t=t_end using SSP-RK3 with adaptive CFL timestepping.
+If output_every > 0, calls output_fn(U, t, step) every output_every steps.
+Returns the time reached.
+"""
+function evolve!(U::AbstractArray{T,3},
+                 grid::CylGrid{T},
+                 bc::BoundarySpec,
+                 t_end::T;
+                 cfl::T=T(0.5),
+                 gamma::T=grid.gamma,
+                 output_every::Int=0,
+                 output_fn=nothing,
+                 rho_floor::T=T(1e-30),
+                 P_floor::T=T(1e-40)) where {T}
+
+    U1, U2, dU, Fr, Fz = allocate_work_buffers(U)
+    t   = zero(T)
+    step = 0
+
+    if output_every > 0 && output_fn !== nothing
+        output_fn(U, t, step)
+    end
+
+    while t < t_end
+        dt = cfl_dt(U, grid, cfl; gamma=gamma)
+        dt = min(dt, t_end - t)
+        rk3_step!(U, U1, U2, dU, Fr, Fz, grid, bc, dt, gamma;
+                  rho_floor=rho_floor, P_floor=P_floor)
+        t    += dt
+        step += 1
+
+        if output_every > 0 && step % output_every == 0 && output_fn !== nothing
+            output_fn(U, t, step)
+        end
+    end
+    return t
+end
