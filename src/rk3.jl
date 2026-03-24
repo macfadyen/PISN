@@ -5,7 +5,14 @@
 #   U⁽²⁾ = (3/4) Uⁿ + (1/4) U⁽¹⁾ + (1/4) Δt L(U⁽¹⁾)
 #   Uⁿ⁺¹ = (1/3) Uⁿ + (2/3) U⁽²⁾ + (2/3) Δt L(U⁽²⁾)
 #
-# At each stage: fill ghosts → compute RHS → update → apply floors.
+# At each stage: fill ghosts → update_primitives → compute RHS
+#                → (gravity source) → update → apply floors.
+#
+# Operator splitting:
+#   Gravity: evaluated from Uⁿ (frozen during RK sub-stages) and added
+#            as a source term at each sub-stage.
+#   Burning: applied once after the full RK3 step (Godunov splitting).
+#
 # The CFL condition for SSP-RK3 is CFL ≤ 1 (we use 0.5 for safety).
 
 """
@@ -50,8 +57,6 @@ function fill_ghosts!(U::AbstractArray{T,3}, grid::CylGrid{T},
     if bc.r_left == BC_AXIS
         _ghost_r_axis_ka!(backend, _WG2)(U, nr, ng; ndrange=(ng, nz_g))
     else  # outflow
-        _ghost_r_axis_outflow = _ghost_r_outflow_ka!  # reuse outflow kernel reversed
-        # left outflow: ghost at i=k mirrors interior ng+1
         _ghost_r_left_outflow_ka!(backend, _WG2)(U, ng; ndrange=(ng, nz_g))
     end
     KA.synchronize(backend)
@@ -83,11 +88,16 @@ end
 end
 
 """
-    rk3_step!(U, U1, U2, dU, Fr, Fz, grid, bc, dt, gamma;
-               rho_floor, P_floor) → nothing
+    rk3_step!(U, U1, U2, dU, Fr, Fz, W, grid, bc, dt, gamma;
+               bp=nothing, grav=nothing, rho_floor, P_floor) → nothing
 
 Perform one SSP-RK3 timestep in-place.
-U is updated; U1, U2, dU, Fr, Fz are work buffers of the same size.
+- `W`    : primitive variable buffer (NQW×nr_g×nz_g); updated at each stage.
+- `bp`   : `BurningParams` (or `nothing` to skip burning).
+- `grav` : `GravityState` (or `nothing` to skip gravity).
+           Gravity is evaluated from `U` at the start of the step and held
+           frozen across all three sub-stages.
+U is updated; U1, U2, dU, Fr, Fz, W are work buffers.
 """
 function rk3_step!(U::AbstractArray{T,3},
                    U1::AbstractArray{T,3},
@@ -95,10 +105,13 @@ function rk3_step!(U::AbstractArray{T,3},
                    dU::AbstractArray{T,3},
                    Fr::AbstractArray{T,3},
                    Fz::AbstractArray{T,3},
+                   W::AbstractArray{T,3},
                    grid::CylGrid{T},
                    bc::BoundarySpec,
                    dt::T,
                    gamma::T=grid.gamma;
+                   bp=nothing,
+                   grav=nothing,
                    rho_floor::T=T(1e-30),
                    P_floor::T=T(1e-40)) where {T}
 
@@ -108,19 +121,30 @@ function rk3_step!(U::AbstractArray{T,3},
     nr_g = nr + 2*ng
     nz_g = nz + 2*ng
 
+    # Gravity: update once from Uⁿ (frozen during RK sub-stages)
+    if grav !== nothing
+        update_gravity!(grav, U, grid)
+    end
+
     # --- Stage 1: U1 = U + dt * L(U) ---
     fill_ghosts!(U, grid, bc)
-    compute_rhs!(dU, U, Fr, Fz, grid, gamma)
-    # U1 = U + dt * dU (interior only)
+    update_primitives!(W, U, grid)
+    compute_rhs!(dU, U, W, Fr, Fz, grid, gamma)
+    if grav !== nothing
+        apply_gravity_source!(dU, U, grav, grid)
+    end
     @. U1 = U + dt * dU
-    # Apply floors to interior (broadcast over full array; ghosts reset by fill_ghosts)
     _apply_floors_ka!(backend, _WG2)(U1, rho_floor, P_floor, gamma;
                                      ndrange=(nr_g, nz_g))
     KA.synchronize(backend)
 
     # --- Stage 2: U2 = (3/4) U + (1/4) U1 + (1/4) dt * L(U1) ---
     fill_ghosts!(U1, grid, bc)
-    compute_rhs!(dU, U1, Fr, Fz, grid, gamma)
+    update_primitives!(W, U1, grid)
+    compute_rhs!(dU, U1, W, Fr, Fz, grid, gamma)
+    if grav !== nothing
+        apply_gravity_source!(dU, U1, grav, grid)
+    end
     @. U2 = T(3)/T(4) * U + T(1)/T(4) * U1 + T(1)/T(4) * dt * dU
     _apply_floors_ka!(backend, _WG2)(U2, rho_floor, P_floor, gamma;
                                      ndrange=(nr_g, nz_g))
@@ -128,11 +152,23 @@ function rk3_step!(U::AbstractArray{T,3},
 
     # --- Stage 3: U = (1/3) U + (2/3) U2 + (2/3) dt * L(U2) ---
     fill_ghosts!(U2, grid, bc)
-    compute_rhs!(dU, U2, Fr, Fz, grid, gamma)
+    update_primitives!(W, U2, grid)
+    compute_rhs!(dU, U2, W, Fr, Fz, grid, gamma)
+    if grav !== nothing
+        apply_gravity_source!(dU, U2, grav, grid)
+    end
     @. U = T(1)/T(3) * U + T(2)/T(3) * U2 + T(2)/T(3) * dt * dU
     _apply_floors_ka!(backend, _WG2)(U, rho_floor, P_floor, gamma;
                                      ndrange=(nr_g, nz_g))
     KA.synchronize(backend)
+
+    # --- Burning: operator split after full RK3 step ---
+    if bp !== nothing
+        fill_ghosts!(U, grid, bc)
+        update_primitives!(W, U, grid)   # refresh W with post-hydro state
+        burn_step!(U, W, grid, dt, bp)
+    end
+
     return nothing
 end
 
@@ -140,12 +176,12 @@ end
 # Allocate work buffers matching U on the same backend
 
 """
-    allocate_work_buffers(U) → (U1, U2, dU, Fr, Fz)
+    allocate_work_buffers(U) → (U1, U2, dU, Fr, Fz, W)
 
-Allocate 5 work buffers matching the shape and backend of U.
-Fr has size (NQ, nr+2NG+1, nz+2NG): one extra r-interface per column.
-Fz has size (NQ, nr+2NG, nz+2NG+1): one extra z-interface per row.
-(Both are slightly over-allocated to simplify indexing.)
+Allocate 6 work buffers matching the shape and backend of U.
+- Fr has size (NQ, nr+2NG+1, nz+2NG): one extra r-interface per column.
+- Fz has size (NQ, nr+2NG, nz+2NG+1): one extra z-interface per row.
+- W  has size (NQW, nr+2NG, nz+2NG): primitive variable cache.
 """
 function allocate_work_buffers(U::AbstractArray{T,3}) where {T}
     s = size(U)
@@ -154,9 +190,10 @@ function allocate_work_buffers(U::AbstractArray{T,3}) where {T}
     dU = similar(U)
     Fr = similar(U, T, s[1], s[2]+1, s[3])   # extra r-interface
     Fz = similar(U, T, s[1], s[2],   s[3]+1) # extra z-interface
+    W  = allocate_primitives(U)               # NQW × nr_g × nz_g
     fill!(U1, zero(T));  fill!(U2, zero(T))
     fill!(dU, zero(T));  fill!(Fr, zero(T));  fill!(Fz, zero(T))
-    return U1, U2, dU, Fr, Fz
+    return U1, U2, dU, Fr, Fz, W
 end
 
 # ---------------------------------------------------------------------------
@@ -165,11 +202,14 @@ end
 """
     evolve!(U, grid, bc, t_end;
             cfl=0.5, gamma=5/3,
+            bp=nothing, grav=nothing,
             output_every=0,
             output_fn=nothing,
             rho_floor=1e-30, P_floor=1e-40) → t_final
 
 Evolve U from t=0 to t=t_end using SSP-RK3 with adaptive CFL timestepping.
+If `bp` is a `BurningParams`, operator-split nuclear burning is applied each step.
+If `grav` is a `GravityState`, monopole+multipole self-gravity is applied each step.
 If output_every > 0, calls output_fn(U, t, step) every output_every steps.
 Returns the time reached.
 """
@@ -179,12 +219,14 @@ function evolve!(U::AbstractArray{T,3},
                  t_end::T;
                  cfl::T=T(0.5),
                  gamma::T=grid.gamma,
+                 bp=nothing,
+                 grav=nothing,
                  output_every::Int=0,
                  output_fn=nothing,
                  rho_floor::T=T(1e-30),
                  P_floor::T=T(1e-40)) where {T}
 
-    U1, U2, dU, Fr, Fz = allocate_work_buffers(U)
+    U1, U2, dU, Fr, Fz, W = allocate_work_buffers(U)
     t   = zero(T)
     step = 0
 
@@ -195,7 +237,8 @@ function evolve!(U::AbstractArray{T,3},
     while t < t_end
         dt = cfl_dt(U, grid, cfl; gamma=gamma)
         dt = min(dt, t_end - t)
-        rk3_step!(U, U1, U2, dU, Fr, Fz, grid, bc, dt, gamma;
+        rk3_step!(U, U1, U2, dU, Fr, Fz, W, grid, bc, dt, gamma;
+                  bp=bp, grav=grav,
                   rho_floor=rho_floor, P_floor=P_floor)
         t    += dt
         step += 1

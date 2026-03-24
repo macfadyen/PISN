@@ -28,7 +28,13 @@ import KernelAbstractions as KA
 
 export CylGrid, NG, NQ
 export BoundarySpec, BoundaryKind, BC_AXIS, BC_OUTFLOW, BC_REFLECT_Z
-export GravityState
+export GravityState, update_gravity!, apply_gravity_source!
+
+# Primitives
+export NQW, cons_to_prim_scalar, update_primitives!, allocate_primitives
+
+# Nuclear burning
+export BurningParams, burn_cell, burn_step!, burning_diagnostics
 
 # EOS
 export KB, MP, ARAD, TME, GNEWT, CLIGHT
@@ -76,6 +82,8 @@ include("weno5z.jl")
 include("characteristic.jl")
 include("riemann.jl")
 include("geometry.jl")
+include("primitives.jl")
+include("nuclear_burning.jl")
 include("gpu_kernels.jl")
 include("rk3.jl")
 include("initial_conditions.jl")

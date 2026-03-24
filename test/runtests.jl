@@ -8,3 +8,9 @@ using Printf   # stdlib — always available
     include("test_riemann.jl")
     include("test_sod.jl")
 end
+
+@testset "PISN Phase 2 test suite" begin
+    include("test_primitives.jl")
+    include("test_burning.jl")
+    include("test_gravity.jl")
+end
