@@ -1,0 +1,27 @@
+# Julia
+Manifest.toml
+*.jl.cov
+*.jl.*.cov
+*.jl.mem
+/docs/build/
+/docs/site/
+
+# LaTeX build artifacts
+paper/*.aux
+paper/*.bbl
+paper/*.blg
+paper/*.fdb_latexmk
+paper/*.fls
+paper/*.log
+paper/*.out
+paper/*.synctex.gz
+
+# HDF5 simulation output
+data/snapshots/
+data/survey/
+
+# OS
+.DS_Store
+
+# Julia depot cache in project
+.CondaPkg/
