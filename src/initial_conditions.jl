@@ -1,4 +1,4 @@
-# Initial conditions for Phase 1 test problems.
+# Initial conditions for Phase 1 test problems and Phase 3 PISN runs.
 #
 # All ICs return an Array{Float64,3} of size (NQ, nr+2NG, nz+2NG)
 # with ghost cells pre-filled (call fill_ghosts! afterward for consistency).
@@ -345,6 +345,180 @@ function smooth_advect_exact(grid::CylGrid{T}, t::T;
         z_shift += grid.z_min
         rho = rho0 + A * sin(T(2π) * r_shift / L_r) * sin(T(2π) * z_shift / L_z)
         U[:, i, j] .= ideal_prim_to_cons(rho, vr, vz, zero(T), P0; gamma=gamma)
+    end
+    return U
+end
+
+# ---------------------------------------------------------------------------
+# 7. Analytic PISN progenitor IC (Phase 3)
+#
+# Non-rotating He-core model at the onset of the pair instability, based on
+# an n=3 Lane-Emden polytrope (radiation-dominated: P ∝ ρ^{4/3}).
+#
+# Profile:
+#   ρ(R) = ρ_c × θ(ξ)³,   ξ = R / α,  α = R_He / ξ₁(n=3)
+#   T(R) = T_c × θ(ξ)       (radiation-dominated: T ∝ P^{1/4} ∝ ρ^{1/3} ∝ θ)
+#   E    = ρe(ρ, T, ξ_O, ξ_Si)  [Stage 1 EOS]
+#
+# Composition:
+#   R < R_O = R_O_frac × R_He → O-core: ξ_O = xi_O_core, ξ_Si = 0
+#   R_O < R < R_He             → He-envelope: ξ_O = ξ_Si = 0
+#
+# Background (R > R_He): low-density, low-temperature placeholder.
+#
+# Density perturbation: δρ/ρ = delta_rho × sin(i×2.346) × cos(j×1.789)
+# (deterministic, seeds RT instability; avoids Random stdlib dependency).
+#
+# Lane-Emden n=3 constants:
+#   ξ₁ = 6.8968 (surface), θ'(ξ₁) = -0.04243
+#   Central density: ρ_c = M_He / (4π α³ ξ₁² |θ'(ξ₁)|)
+
+"""
+    pisn_analytic_ic(grid; M_He=1.6e35, R_He=2e10, T_c=2e9,
+                     xi_O_core=0.9, R_O_frac=0.5,
+                     rho_bg=1e-3, T_bg=1e7, delta_rho=1e-3) → U
+
+Analytic non-rotating PISN progenitor IC using an n=3 Lane-Emden density profile
+(radiation-dominated polytrope) and the Stage 1 pair EOS.
+
+- M_He     : He-core mass [g]                     (default ≈ 80 M☉)
+- R_He     : He-core radius [cm]                  (default ≈ 2×10¹⁰ cm)
+- T_c      : central temperature [K]              (default 2×10⁹ K, pair onset)
+- xi_O_core: oxygen mass fraction in the O-core   (default 0.9)
+- R_O_frac : O-core radius / R_He                 (default 0.5)
+- rho_bg   : background density [g/cm³]           (default 10⁻³)
+- T_bg     : background temperature [K]           (default 10⁷)
+- delta_rho: relative density perturbation amplitude (default 10⁻³)
+
+Requires grid.gamma ≤ 0 (Stage 1 EOS mode) for consistent thermodynamics.
+The function uses Stage 1 EOS regardless of grid.gamma to set internal energy.
+"""
+function pisn_analytic_ic(grid::CylGrid{T};
+                           M_He::T      = T(1.6e35),
+                           R_He::T      = T(2e10),
+                           T_c::T       = T(2e9),
+                           xi_O_core::T = T(0.9),
+                           R_O_frac::T  = T(0.5),
+                           rho_bg::T    = T(1e-3),
+                           T_bg::T      = T(1e7),
+                           delta_rho::T = T(1e-3)) where {T}
+
+    # -------------------------------------------------------------------
+    # 1. Solve Lane-Emden n=3 with RK4.
+    #
+    # System: dy₁/dξ = y₂,  dy₂/dξ = -y₁³ - (2/ξ) y₂
+    # Initial conditions (Taylor series near ξ=0):
+    #   θ(ε) ≈ 1 - ε²/6 + ε^4/40
+    #   θ'(ε) ≈ -ε/3 + ε³/10
+
+    xi1_n3     = T(6.8968)    # surface: θ(ξ₁) = 0 for n=3
+    dtdxi_xi1  = T(-0.04243)  # θ'(ξ₁) for n=3
+
+    n_pts = 4000
+    xi_start = T(1e-3)
+    h = (xi1_n3 * T(1.02) - xi_start) / (n_pts - 1)
+
+    # Arrays for ξ and θ
+    xi_table  = Vector{T}(undef, n_pts)
+    th_table  = Vector{T}(undef, n_pts)
+
+    # Taylor expansion at ξ_start
+    xi_table[1]  = xi_start
+    th_table[1]  = one(T) - xi_start^2/T(6) + xi_start^4/T(40)
+    dth          = -xi_start/T(3) + xi_start^3/T(10)
+
+    for k in 2:n_pts
+        xi  = xi_table[k-1]
+        th  = th_table[k-1]
+        th_pos = max(th, zero(T))
+
+        # RK4 for (theta, dtheta/dxi)
+        # f2(xi, th, dth) = -th^3 - (2/xi) * dth  (n=3)
+        k1_th  = dth
+        k1_dth = -th_pos^3 - T(2)/xi * dth
+
+        xi2  = xi + h/T(2);  th2  = th + h/T(2)*k1_th;  dth2 = dth + h/T(2)*k1_dth
+        th2p = max(th2, zero(T))
+        k2_th  = dth2
+        k2_dth = -th2p^3 - T(2)/xi2 * dth2
+
+        xi3  = xi + h/T(2);  th3  = th + h/T(2)*k2_th;  dth3 = dth + h/T(2)*k2_dth
+        th3p = max(th3, zero(T))
+        k3_th  = dth3
+        k3_dth = -th3p^3 - T(2)/xi3 * dth3
+
+        xi4  = xi + h;  th4  = th + h*k3_th;  dth4 = dth + h*k3_dth
+        th4p = max(th4, zero(T))
+        k4_th  = dth4
+        k4_dth = -th4p^3 - T(2)/xi4 * dth4
+
+        xi_table[k] = xi + h
+        th_new      = th + h/T(6)*(k1_th + T(2)*k2_th + T(2)*k3_th + k4_th)
+        th_table[k] = max(th_new, zero(T))
+        dth         = dth + h/T(6)*(k1_dth + T(2)*k2_dth + T(2)*k3_dth + k4_dth)
+    end
+
+    # Interpolation helper
+    function theta_at(xi::T)
+        xi <= xi_start && return th_table[1]
+        xi >= xi_table[end] && return zero(T)
+        idx = searchsortedfirst(xi_table, xi)
+        idx = clamp(idx, 2, n_pts)
+        frac = (xi - xi_table[idx-1]) / (xi_table[idx] - xi_table[idx-1])
+        return th_table[idx-1] * (one(T)-frac) + th_table[idx] * frac
+    end
+
+    # -------------------------------------------------------------------
+    # 2. Physical scale factors.
+    #
+    # ρ_c from mass formula: M = 4π ρ_c α³ × (-ξ₁² θ'(ξ₁))
+    alpha = R_He / xi1_n3
+    rho_c = M_He / (T(4π) * alpha^3 * xi1_n3^2 * abs(dtdxi_xi1))
+
+    # Oxygen-core radius
+    R_O = R_O_frac * R_He
+
+    # -------------------------------------------------------------------
+    # 3. Fill the grid.
+
+    nr, nz = grid.nr, grid.nz
+    nr_g, nz_g = nr + 2*NG, nz + 2*NG
+    U = zeros(T, NQ, nr_g, nz_g)
+
+    for j in 1:nz_g, i in 1:nr_g
+        r = grid.r[i]
+        z = grid.z[j]
+        R = sqrt(r^2 + z^2)
+        ξ = R / alpha
+
+        # Deterministic perturbation (seeds RT instability)
+        perturb = one(T) + delta_rho * sin(T(i) * T(2.346)) * cos(T(j) * T(1.789))
+
+        if ξ < xi1_n3
+            # Inside the star
+            θ      = theta_at(ξ)
+            rho    = rho_c * θ^3 * perturb
+            T_cell = T_c * θ               # radiation-dominated T ∝ θ
+
+            # Composition
+            xi_O  = R < R_O ? xi_O_core : zero(T)
+            xi_Si = zero(T)
+        else
+            # Background (He envelope / vacuum)
+            rho    = rho_bg
+            T_cell = T_bg
+            xi_O   = zero(T)
+            xi_Si  = zero(T)
+        end
+
+        # Internal energy from Stage 1 EOS
+        rhoe = internal_energy_density(rho, T_cell, xi_O, xi_Si)
+        E    = rhoe   # v_r = v_z = v_φ = 0 (non-rotating, stationary)
+
+        U[1, i, j] = rho
+        U[5, i, j] = E
+        U[6, i, j] = rho * xi_O
+        U[7, i, j] = rho * xi_Si
     end
     return U
 end

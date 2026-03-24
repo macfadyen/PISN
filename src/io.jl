@@ -181,3 +181,93 @@ function diagnostics(U::AbstractArray{T,3},
 
     return (; mass, E_kin, E_int, E_tot=E_kin+E_int, J_tot, rho_max, P_max)
 end
+
+# ---------------------------------------------------------------------------
+# Phase 4 diagnostics: bound/unbound classification via Bernoulli parameter.
+#
+# Bernoulli parameter: Be = ½v² + ε + P/ρ + Φ
+#   ε    = specific internal energy (ρe/ρ)
+#   P/ρ  = specific work term (enthalpy - ε for ideal gas, or P(EOS)/ρ)
+#   Φ    = gravitational potential [erg/g] (from GravityState, or 0 if absent)
+#
+# Be > 0 → unbound (will escape); Be < 0 → bound (will fall back).
+
+"""
+    explosion_diagnostics(U, grid; grav=nothing) → NamedTuple
+
+Compute explosion and fallback diagnostics using the Bernoulli criterion.
+All cells use the Stage 1 EOS (or ideal gas if grid.gamma > 0) for P and ε.
+
+Returns:
+- M_ej   : unbound mass (Be > 0) [g]
+- M_fb   : bound mass (Be < 0) [g]
+- E_exp  : explosion energy = ∫_{Be>0} ρ Be dV [erg]
+- M_Ni   : Ni56 mass in unbound ejecta [g]
+- J_fb   : angular momentum of bound material [g cm²/s]
+- r_circ : circularization radius = J_fb²/(G M_fb) [cm]  (disk formation proxy)
+"""
+function explosion_diagnostics(U::AbstractArray{T,3},
+                                 grid::CylGrid{T};
+                                 grav=nothing) where {T}
+    ir, iz = interior_range(grid)
+    U_cpu  = Array(U[:, ir, iz])
+
+    # Compute primitives on CPU to get EOS-consistent P and T
+    W_full = allocate_primitives(U)
+    update_primitives!(W_full, U, grid)
+    W_cpu  = Array(W_full[:, ir, iz])
+
+    # Gravitational potential (CPU array, full grid)
+    has_grav  = grav !== nothing
+    phi_cpu   = has_grav ? grav.phi : nothing
+
+    M_ej   = zero(T)
+    M_fb   = zero(T)
+    E_exp  = zero(T)
+    M_Ni   = zero(T)
+    J_fb   = zero(T)
+
+    for (jj, j) in enumerate(iz), (ii, i) in enumerate(ir)
+        r    = grid.r[i]
+        dV   = 2*T(π) * r * grid.dr * grid.dz
+
+        rho   = U_cpu[1, ii, jj]
+        vr    = U_cpu[2, ii, jj] / rho
+        vz    = U_cpu[3, ii, jj] / rho
+        vphi  = U_cpu[4, ii, jj] / rho
+        E     = U_cpu[5, ii, jj]
+        xi_O  = W_cpu[6, ii, jj]
+        xi_Si = W_cpu[7, ii, jj]
+        P     = W_cpu[5, ii, jj]   # EOS-consistent pressure from W
+
+        # Specific internal energy
+        ke   = T(0.5) * (vr^2 + vz^2 + vphi^2)
+        eps  = (E / rho) - ke   # ε = (ρe)/ρ
+
+        # Gravitational potential at this cell
+        Phi  = has_grav ? phi_cpu[i, j] : zero(T)
+
+        # Bernoulli parameter
+        Be   = ke + eps + P/rho + Phi
+
+        X_Ni = one(T) - xi_O - xi_Si   # Ni56 mass fraction (ash)
+        X_Ni = max(X_Ni, zero(T))
+
+        if Be > zero(T)
+            # Unbound ejecta
+            M_ej  += rho * dV
+            E_exp += rho * Be * dV
+            M_Ni  += rho * X_Ni * dV
+        else
+            # Bound fallback
+            M_fb  += rho * dV
+            J_fb  += rho * vphi * r * dV
+        end
+    end
+
+    # Circularization radius: r_circ = (J_fb/M_fb)² / (G M_fb)
+    # (Keplerian orbit for fallback material circularizing onto the remnant)
+    r_circ = M_fb > zero(T) ? (J_fb/M_fb)^2 / (T(GNEWT) * M_fb) : zero(T)
+
+    return (; M_ej, M_fb, E_exp, M_Ni, J_fb, r_circ)
+end

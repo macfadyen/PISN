@@ -1,6 +1,6 @@
 # CHANGES.md — PISN simulation code
 
-## Session 2026-03-23
+## Session 2026-03-23 (continued — Phase 2f/2g + Phase 3 prep)
 
 ### Implemented: Phase 1 scaffolding — 2D cylindrical WENO5-Z hydro
 
@@ -93,3 +93,108 @@ major components are implemented; test suite is written.
 - Ghost cells: NG=3 on all sides (WENO5 requires 3)
 - Axis at r=0: reflecting BC with v_r → -v_r, v_φ → -v_φ (CLAUDE_PISN.md §2.2)
 - Both ideal-gas (Phase 1 tests) and Stage 1 pair EOS (Phase 2) are implemented
+
+---
+
+## Session 2026-03-23 (Phase 2 integration + Phase 2f/2g tests + Phase 3 prep)
+
+### Summary
+Completed full Phase 2 solver integration (primitives, burning, gravity), wrote all
+Phase 2 tests (primitives, burning, gravity, hydrostatic), discovered and documented
+the Stage 1 EOS γ_eff limitation, added the analytic PISN IC and explosion diagnostics,
+and wrote the non-rotating PISN run script. Test suite: **165/165 pass** (84 Phase 1 +
+81 Phase 2).
+
+### Components implemented / updated:
+
+**`src/primitives.jl`** — Primitive variable cache (NQW=9):
+- `cons_to_prim_scalar`: ideal-gas or Stage 1 EOS branch (gamma≤0)
+- `update_primitives!`: fills W(ρ, vr, vz, vphi, P, ξO, ξSi, cs, T) for full grid
+- `allocate_primitives`: allocates NQW-array matching backend of U
+
+**`src/nuclear_burning.jl`** — 2-species Arrhenius burning (O→Si→Ni):
+- `BurningParams{F}`: activation temperatures, timescale prefactors, q-values
+- `burn_cell`: per-cell exponential integrator (exact for fixed T)
+- `burn_step!`: operator-split over full interior grid
+- `burning_diagnostics`: total nuclear energy rate, Ni56 mass, fuel remaining
+- Bug fixed: BurningParams keyword defaults used `F(...)` before F was in scope;
+  changed to `::Real` with conversion in body.
+
+**`src/gravity.jl`** — Monopole + l=0..8 Legendre multipole self-gravity:
+- `GravityState`: φ, g_r, g_z, shell-mass arrays; Thomas-algorithm tri-diagonal solver
+- `update_gravity!`: bins mass into spherical shells; solves Poisson per l-mode
+- `apply_gravity_source!`: adds -ρ∇Φ source to momentum and energy equations
+- Fix: removed `using LinearAlgebra` (unused; caused precompilation failure).
+
+**`src/gpu_kernels.jl`** — Updated to use primitive cache W:
+- `_flux_r_ka!`, `_flux_z_ka!`: reconstruct all 9 primitives from W; branch on
+  gamma sign for EOS-consistent interface energy reconstruction
+- `_rhs_ka!`: reads P from W[5] for source terms
+- `compute_rhs!(dU, U, W, Fr, Fz, grid, gamma)`: new W argument
+
+**`src/rk3.jl`** — Updated for W, burning, gravity:
+- `rk3_step!`: calls `update_primitives!(W)` before each of 3 RK sub-stages;
+  gravity frozen at Uⁿ across all sub-stages; burning operator-split after RK3
+- `allocate_work_buffers`: returns 6 buffers (U1, U2, dU, Fr, Fz, W)
+- `evolve!`: accepts `bp` and `grav` kwargs; `output_fn(U, t, step)` callback
+
+**`src/initial_conditions.jl`** — Added `pisn_analytic_ic` (Phase 3):
+- n=3 Lane-Emden polytrope (ξ₁=6.8968, θ'(ξ₁)=-0.04243) solved with embedded RK4
+- ρ(R) = ρ_c × θ(ξ)³,  T(R) = T_c × θ(ξ)  (radiation-dominated)
+- E from Stage 1 EOS; O-core (ξ_O=0.9) + He-envelope composition
+- ρ_c from mass normalization: M_He = 4π ρ_c α³ ξ₁² |θ'(ξ₁)|
+- Deterministic RT perturbations (δρ/ρ ~ 10⁻³) without Random stdlib
+
+**`src/io.jl`** — Added `explosion_diagnostics` (Phase 4 diagnostic):
+- Bernoulli parameter: Be = ½v² + ε + P/ρ + Φ per cell
+- Be>0 → unbound ejecta (M_ej, E_exp, M_Ni); Be<0 → bound fallback (M_fb, J_fb)
+- Circularization radius r_circ = (J_fb/M_fb)² / (G M_fb)
+
+**`scripts/run_pisn_nr.jl`** — Non-rotating PISN run script (Phase 3):
+- Configures 2D grid (default 128×128, dr=dz=1.5625×10⁹ cm → r_max≈2×10¹¹ cm)
+- Half-plane domain (z≥0) with equatorial reflecting BC at z=0
+- Stage 1 EOS + burning + gravity; writes HDF5 snapshots every N steps
+- Final summary: M_ej, M_fb, E_exp, M_Ni, r_circ
+
+### Tests:
+
+**`test/test_primitives.jl`** (20 tests):
+- cons_to_prim round-trip for ideal gas and Stage 1 EOS
+- update_primitives! grid fill; cs > 0 everywhere
+
+**`test/test_burning.jl`** (26 tests):
+- No burning below T_floor; O-depletion; energy conservation identity
+- Full detonation; Ni56 ≥ 0; burn_step! on CPU grid; burning_diagnostics
+
+**`test/test_gravity.jl`** (17 tests):
+- Allocation; zero density → zero potential; monopole 1/R accuracy ~10%
+- FD gradient consistency; apply_gravity_source! only touches dU[2,3,5]
+
+**`test/test_hydrostatic.jl`** (18 tests):
+- γ_eff within 2% of 4/3 at T=10¹⁰ K (pair-dominated); ≈5/3 at T=10⁷ K
+- γ_eff monotonically decreasing with T at fixed ρ
+- pisn_analytic_ic: ρ>0, E>0 everywhere; T recovered within 2% at center
+- Composition structure: O-core vs He-envelope
+- Mass integral within 30% of M_He on coarse 32×32 grid
+- explosion_diagnostics: unbound material with high KE; finite/non-negative values
+
+### Key discovery — Stage 1 EOS γ_eff limitation:
+The analytic pair approximation (P_pairs = e_pairs/3, treating e⁺e⁻ pairs as
+ultra-relativistic radiation) means γ_eff ≥ 4/3 always. True softening below 4/3
+requires the full Helmholtz EOS (Stage 3, Timmes & Swesty 2000). Tests document this
+explicitly with a comment. The actual pair instability onset in the simulations will
+not trigger until Stage 3 is implemented.
+
+### Test results:
+```
+PISN Phase 1 test suite:  84/84  PASS
+PISN Phase 2 test suite:  81/81  PASS
+Total: 165/165
+```
+
+### Known issues / TODO:
+- [ ] Phase 2e: FMR 3-level 4× refinement with Berger-Colella flux correction
+- [ ] Stage 2 EOS: NSE + alpha recombination (for outer core, T ≲ 5×10⁹ K)
+- [ ] Stage 3 EOS: Helmholtz EOS (Timmes & Swesty 2000) for production runs
+- [ ] Phase 3: Run pisn_nr on 256×256 grid; compare to Chen+2011, Gilmer+2017
+- [ ] MESA profile reader and 1D→2D mapping (Phase 3f)
