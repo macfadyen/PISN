@@ -16,7 +16,8 @@
 # Requirements:
 #   LaTeX:  latexmk, pdflatex (TeX Live or MacTeX)
 #   Julia:  julia with project at ../  (for figure scripts)
-#   Python: matplotlib via PythonCall/CondaPkg
+#           CairoMakie and LaTeXStrings must be added to the project:
+#           julia --project=.. -e 'using Pkg; Pkg.add(["CairoMakie","LaTeXStrings"])'
 #   Tools:  texcount, aspell  (optional; for wc/spell targets)
 
 PAPER      = paper

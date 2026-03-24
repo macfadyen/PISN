@@ -21,16 +21,8 @@ using Pkg
 Pkg.activate(joinpath(@__DIR__, "../.."))
 
 using Printf
-
-try
-    using PythonCall
-catch
-    @warn "PythonCall not installed. Run: ] add PythonCall CondaPkg"
-    exit(1)
-end
-
-const plt = pyimport("matplotlib.pyplot")
-const np  = pyimport("numpy")
+using CairoMakie
+using LaTeXStrings
 
 # ---------------------------------------------------------------------------
 # Paths
@@ -82,8 +74,7 @@ results = load_survey(SURVEY_CSV)
 
 if isempty(results)
     @warn "No survey data found at $SURVEY_CSV — generating placeholder figure."
-    # Placeholder: generate schematic data for layout testing
-    Mhe_vals   = [60.0, 80.0, 100.0, 120.0]
+    Mhe_vals    = [60.0, 80.0, 100.0, 120.0]
     vvcrit_vals = 0.0:0.1:0.7
     for Mhe in Mhe_vals, v in vvcrit_vals
         Mfb = max(0.0, (Mhe - 60.0) * v^2 * 2.5 + (Mhe - 70.0) * 0.1 * v)
@@ -94,8 +85,7 @@ end
 
 # Group by M_He
 Mhe_set = sort(unique(r.Mhe for r in results))
-colors  = ["tab:blue", "tab:orange", "tab:green", "tab:red",
-           "tab:purple", "tab:brown", "tab:pink", "tab:gray"]
+palette = Makie.wong_colors()   # 7 perceptually distinct colours
 
 # r_ISCO for a non-spinning BH: r_ISCO = 6 G M_BH / c^2
 G_newton = 6.674e-8   # cgs
@@ -106,72 +96,74 @@ M_sun    = 1.989e33   # g
 # Figure
 # ---------------------------------------------------------------------------
 
-fig, axes = plt.subplots(1, 3; figsize=(14, 5), sharey=false)
-ax_mfb, ax_rcirc, ax_mni = axes[1], axes[2], axes[3]
-
-# Shared x-axis label
-for ax in axes
-    ax.set_xlabel(raw"$v/v_{\rm crit}$")
-end
+fig = Figure(size=(1200, 420))
+ax_mfb   = Axis(fig[1, 1],
+    xlabel = L"v/v_{\rm crit}",
+    ylabel = L"M_{\rm fb} = M_{\rm BH}\;[M_\odot]",
+    title  = "Fallback mass")
+ax_rcirc = Axis(fig[1, 2],
+    xlabel = L"v/v_{\rm crit}",
+    ylabel = L"r_{\rm circ}\;/\;r_{\rm ISCO}",
+    title  = "Disk formation potential",
+    yscale = log10)
+ax_mni   = Axis(fig[1, 3],
+    xlabel = L"v/v_{\rm crit}",
+    ylabel = L"M_{\rm Ni}^{\rm ej}\;[M_\odot]",
+    title  = L"{}^{56}\mathrm{Ni}\ \mathrm{in\ unbound\ ejecta}")
 
 # --- Left: M_fb vs v/v_crit ---
-ax_mfb.axhspan(50.0, 130.0; color="lightgray", alpha=0.4, zorder=0,
-               label="PISN mass gap")
-ax_mfb.axhline(50.0; color="gray", linestyle="--", linewidth=0.8)
-ax_mfb.axhline(130.0; color="gray", linestyle="--", linewidth=0.8)
+hspan!(ax_mfb, 50.0, 130.0; color=(:lightgray, 0.4))
+hlines!(ax_mfb, [50.0, 130.0]; color=:gray, linestyle=:dash, linewidth=0.8)
 
 for (ci, Mhe) in enumerate(Mhe_set)
-    rs = sort(filter(r -> r.Mhe == Mhe, results); by=r -> r.vvcrit)
-    vs = [r.vvcrit for r in rs]
-    mfb = [r.Mfb for r in rs]
-    c = colors[mod1(ci, length(colors))]
-    ax_mfb.plot(vs, mfb; color=c, marker="o", markersize=5,
-                label=@sprintf("\$%.0f\\,M_\\odot\$", Mhe))
+    rs  = sort(filter(r -> r.Mhe == Mhe, results); by=r -> r.vvcrit)
+    vs  = [r.vvcrit for r in rs]
+    mfb = [r.Mfb    for r in rs]
+    c   = palette[mod1(ci, length(palette))]
+    lines!(ax_mfb, vs, mfb; color=c)
+    scatter!(ax_mfb, vs, mfb; color=c, markersize=8,
+             label=@sprintf("\$%.0f\\,M_\\odot\$", Mhe))
 end
 
-ax_mfb.set_ylabel(raw"$M_{\rm fb} = M_{\rm BH}\;[M_\odot]$")
-ax_mfb.set_title("Fallback mass")
-ax_mfb.legend(title=raw"$M_{\rm He}$", fontsize=8, loc="upper left")
-ax_mfb.text(0.03, 0.97, "(a)"; transform=ax_mfb.transAxes, fontsize=10,
-            verticalalignment="top", fontweight="bold")
+axislegend(ax_mfb; title=L"M_{\rm He}", labelsize=8, position=:lt)
+text!(ax_mfb, 0.03, 0.97; text="(a)", space=:relative,
+      align=(:left, :top), fontsize=10, font=:bold)
+
+# Annotate PISN mass gap
+text!(ax_mfb, 0.97, 0.55; text="PISN\nmass gap", space=:relative,
+      align=(:right, :center), fontsize=8, color=:gray)
 
 # --- Middle: r_circ / r_ISCO vs v/v_crit ---
-ax_rcirc.axhline(1.0; color="gray", linestyle="--", linewidth=0.8,
-                 label=raw"$r_{\rm circ} = r_{\rm ISCO}$")
+hlines!(ax_rcirc, [1.0]; color=:gray, linestyle=:dash, linewidth=0.8,
+        label=L"r_{\rm circ} = r_{\rm ISCO}")
 
 for (ci, Mhe) in enumerate(Mhe_set)
     rs = sort(filter(r -> r.Mhe == Mhe && r.Mfb > 0.0, results); by=r -> r.vvcrit)
     isempty(rs) && continue
     vs = [r.vvcrit for r in rs]
-    # r_ISCO for Schwarzschild BH: 6 G M_BH / c^2
-    rcirc_norm = [r.rcirc / (6.0 * G_newton * r.Mfb * M_sun / c_light^2)
-                  for r in rs]
-    c = colors[mod1(ci, length(colors))]
-    ax_rcirc.plot(vs, rcirc_norm; color=c, marker="o", markersize=5)
+    rcirc_norm = [r.rcirc / (6.0 * G_newton * r.Mfb * M_sun / c_light^2) for r in rs]
+    c = palette[mod1(ci, length(palette))]
+    lines!(ax_rcirc, vs, rcirc_norm; color=c)
+    scatter!(ax_rcirc, vs, rcirc_norm; color=c, markersize=8)
 end
 
-ax_rcirc.set_ylabel(raw"$r_{\rm circ}\;/\;r_{\rm ISCO}$")
-ax_rcirc.set_title("Disk formation potential")
-ax_rcirc.set_yscale("log")
-ax_rcirc.legend(fontsize=8)
-ax_rcirc.text(0.03, 0.97, "(b)"; transform=ax_rcirc.transAxes, fontsize=10,
-              verticalalignment="top", fontweight="bold")
+axislegend(ax_rcirc; labelsize=8, position=:lt)
+text!(ax_rcirc, 0.03, 0.97; text="(b)", space=:relative,
+      align=(:left, :top), fontsize=10, font=:bold)
 
 # --- Right: M_Ni vs v/v_crit ---
 for (ci, Mhe) in enumerate(Mhe_set)
-    rs = sort(filter(r -> r.Mhe == Mhe, results); by=r -> r.vvcrit)
+    rs  = sort(filter(r -> r.Mhe == Mhe, results); by=r -> r.vvcrit)
     vs  = [r.vvcrit for r in rs]
-    mni = [r.MNi for r in rs]
-    c   = colors[mod1(ci, length(colors))]
-    ax_mni.plot(vs, mni; color=c, marker="o", markersize=5)
+    mni = [r.MNi    for r in rs]
+    c   = palette[mod1(ci, length(palette))]
+    lines!(ax_mni, vs, mni; color=c)
+    scatter!(ax_mni, vs, mni; color=c, markersize=8)
 end
 
-ax_mni.set_ylabel(raw"$M_{\rm Ni}^{\rm ej}\;[M_\odot]$")
-ax_mni.set_title(raw"${}^{56}$Ni in unbound ejecta")
-ax_mni.text(0.03, 0.97, "(c)"; transform=ax_mni.transAxes, fontsize=10,
-            verticalalignment="top", fontweight="bold")
+text!(ax_mni, 0.03, 0.97; text="(c)", space=:relative,
+      align=(:left, :top), fontsize=10, font=:bold)
 
-plt.tight_layout()
-plt.savefig(FIG_OUT; bbox_inches="tight", dpi=200)
+colgap!(fig.layout, 20)
+save(FIG_OUT, fig)
 @printf("Saved: %s\n", FIG_OUT)
-plt.close(fig)

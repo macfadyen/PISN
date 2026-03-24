@@ -25,24 +25,8 @@ Pkg.activate(joinpath(@__DIR__, "../.."))
 using PISN
 using HDF5
 using Printf
-
-# ---------------------------------------------------------------------------
-# Matplotlib via PythonCall (or fallback message if not available)
-# ---------------------------------------------------------------------------
-
-try
-    using PythonCall
-    using CondaPkg
-catch
-    @warn "PythonCall / CondaPkg not installed. Install with: ] add PythonCall CondaPkg"
-    @warn "Then: using CondaPkg; CondaPkg.add(\"matplotlib\")"
-    exit(1)
-end
-
-const plt = pyimport("matplotlib.pyplot")
-const cm  = pyimport("matplotlib.cm")
-const col = pyimport("matplotlib.colors")
-const np  = pyimport("numpy")
+using CairoMakie
+using LaTeXStrings
 
 # ---------------------------------------------------------------------------
 # Paths
@@ -62,7 +46,7 @@ FIG_OUT      = joinpath(PAPER_DIR, "figures", "fig_validation.pdf")
 # Helpers
 # ---------------------------------------------------------------------------
 
-"""Load all snapshots from a run directory, return sorted list of (t, fname)."""
+"""Load all snapshots from a run directory, return sorted list of filenames."""
 function list_snaps(snapdir)
     fnames = filter(f -> endswith(f, ".h5"), readdir(snapdir; join=true))
     sort!(fnames)
@@ -87,7 +71,6 @@ function rt_mixing_depth(U, meta)
     r_min  = meta.r_min
     r      = [r_min + (i - 0.5)*dr for i in 1:nr]
 
-    # Compute radially-averaged xi_O profile: average over z columns
     xi_O_ravg = zeros(nr)
     for i in 1:nr
         rho_col  = U[1, i, :]
@@ -95,7 +78,6 @@ function rt_mixing_depth(U, meta)
         xi_O_ravg[i] = sum(xiO_col) / nz
     end
 
-    # Find outermost r where xi_O > 0.5
     depth = 0.0
     for i in nr:-1:1
         if xi_O_ravg[i] > 0.5
@@ -114,7 +96,6 @@ end
 snaps_512 = list_snaps(SNAP_NR_512)
 isempty(snaps_512) && error("No snapshots found in $SNAP_NR_512 — run the simulation first.")
 
-# Find snapshot nearest t=50 s
 t_target = 50.0
 snap_50 = snaps_512[1]
 t_50    = 0.0
@@ -132,14 +113,14 @@ nr, nz = meta50.nr, meta50.nz
 dr, dz = meta50.dr, meta50.dz
 r = [meta50.r_min + (i - 0.5)*dr for i in 1:nr]
 z = [meta50.z_min + (j - 0.5)*dz for j in 1:nz]
-rho2d = U50[1, :, :]   # density map (interior, nr × nz)
+rho2d = U50[1, :, :]   # density map (nr × nz)
 
 # ---------------------------------------------------------------------------
 # Load time series of E_exp and M_Ni from all snapshots
 # ---------------------------------------------------------------------------
 
 @printf("Computing E_exp(t) and M_Ni(t) from 512² snapshots...\n")
-ts_nr = Float64[]
+ts_nr   = Float64[]
 Eexp_nr = Float64[]
 MNi_nr  = Float64[]
 
@@ -194,7 +175,7 @@ res_depths = [
     final_rt_depth(SNAP_NR_512),
 ]
 # TODO: add Gilmer+2017 reference depths (digitize from their Figure 8)
-gilmer_res    = Float64[]   # effective resolution in cm (fill in manually)
+gilmer_res    = Float64[]
 gilmer_depths = Float64[]
 
 # ---------------------------------------------------------------------------
@@ -203,77 +184,90 @@ gilmer_depths = Float64[]
 
 @printf("Building figure...\n")
 
-fig = plt.figure(figsize=(12, 5))
-gs  = fig.add_gridspec(2, 2; width_ratios=pylist([1.2, 1]), hspace=0.45, wspace=0.35)
+fig = Figure(size=(1100, 480))
 
-ax_map = fig.add_subplot(gs[:, 0])    # left: full-height 2D density map
-ax_e   = fig.add_subplot(gs[0, 1])    # top-right: E_exp(t)
-ax_rt  = fig.add_subplot(gs[1, 1])    # bottom-right: RT convergence
+# Left panel: 2D density map spanning both rows
+left_gl = fig[1:2, 1] = GridLayout()
+ax_map = Axis(left_gl[1, 1],
+    xlabel = L"r\;[10^5\,\mathrm{cm}]",
+    ylabel = L"z\;[10^5\,\mathrm{cm}]",
+    title  = @sprintf("Non-rotating PISN,  \$t = %.0f\$ s", t_50),
+    aspect = DataAspect())
 
-# --- Left panel: 2D density map ---
-log_rho = np.log10(np.array(rho2d) .+ 1e-10)
-r_km = np.array(r) ./ 1e5
-z_km = np.array(z) ./ 1e5
-vmin, vmax = -2.0, 7.0
-im = ax_map.pcolormesh(r_km, z_km, log_rho';
-                        cmap="inferno", vmin=vmin, vmax=vmax, shading="auto")
-fig.colorbar(im; ax=ax_map, label=raw"$\log_{10}(\rho\;[\mathrm{g\,cm^{-3}}])$")
-ax_map.set_xlabel(raw"$r\;[10^5\,\mathrm{cm}]$")
-ax_map.set_ylabel(raw"$z\;[10^5\,\mathrm{cm}]$")
-ax_map.set_title(@sprintf("Non-rotating PISN,  \$t = %.0f\$ s", t_50))
-ax_map.set_aspect("equal")
+r_km    = r ./ 1e5
+z_km    = z ./ 1e5
+log_rho = log10.(max.(rho2d, 1e-10))
+hm = heatmap!(ax_map, r_km, z_km, log_rho; colormap=:inferno, colorrange=(-2.0, 7.0))
+Colorbar(left_gl[1, 2], hm; label=L"\log_{10}(\rho\;[\mathrm{g\,cm^{-3}}])")
 
-# Mark He-core and O-core radii
-R_He_km = 2e10 / 1e5
-R_O_km  = 1e10 / 1e5
-for R, ls, lab in [(R_He_km, "--", raw"$R_{\rm He}$"),
-                   (R_O_km,  ":",  raw"$R_{\rm O}$")]
-    theta_arr = np.linspace(0, np.pi/2, 100)
-    ax_map.plot(R .* np.cos(theta_arr), R .* np.sin(theta_arr);
-                color="white", linestyle=ls, linewidth=1, label=lab)
-end
-ax_map.legend(loc="upper right", fontsize=8, framealpha=0.4)
+# Quarter-circle arcs for He and O core radii
+θ = range(0, π/2, 100)
+lines!(ax_map, (2e10/1e5) .* cos.(θ), (2e10/1e5) .* sin.(θ);
+       color=:white, linestyle=:dash, linewidth=1, label=L"R_{\rm He}")
+lines!(ax_map, (1e10/1e5) .* cos.(θ), (1e10/1e5) .* sin.(θ);
+       color=:white, linestyle=:dot, linewidth=1, label=L"R_{\rm O}")
+axislegend(ax_map; position=:rt, labelsize=8, backgroundcolor=(:white, 0.4))
 
-# --- Top-right: E_exp and M_Ni vs time ---
-ax_e2 = ax_e.twinx()
-l1,  = ax_e.plot(ts_nr, Eexp_nr ./ 1e51; color="tab:blue", label=raw"$E_{\rm exp}$ (this work)")
-l2,  = ax_e2.plot(ts_nr, MNi_nr;         color="tab:orange", label=raw"$M_{\rm Ni}$ (this work)")
+text!(ax_map, 0.03, 0.97; text="(a)", space=:relative,
+      align=(:left, :top), fontsize=10, font=:bold, color=:white)
+
+# Top-right: E_exp(t) and M_Ni(t) with twin y-axes
+ax_e  = Axis(fig[1, 2],
+    xlabel         = L"t\;[\mathrm{s}]",
+    ylabel         = L"E_{\rm exp}\;[10^{51}\,\mathrm{erg}]",
+    yticklabelcolor = :blue,
+    ylabelcolor     = :blue,
+    title           = "Explosion diagnostics")
+ax_e2 = Axis(fig[1, 2],
+    yaxisposition   = :right,
+    ylabel          = L"M_{\rm Ni}\;[M_\odot]",
+    yticklabelcolor = :orange,
+    ylabelcolor     = :orange,
+    ygridvisible    = false)
+hidespines!(ax_e2, :l, :t, :b)
+hidexdecorations!(ax_e2)
+linkxaxes!(ax_e, ax_e2)
+
+l1 = lines!(ax_e, ts_nr, Eexp_nr ./ 1e51; color=:blue,
+            label=L"E_{\rm exp}\ \mathrm{(this\ work)}")
+l2 = lines!(ax_e2, ts_nr, MNi_nr;         color=:orange,
+            label=L"M_{\rm Ni}\ \mathrm{(this\ work)}")
 if !isempty(heger_t)
-    l3, = ax_e.plot(heger_t, heger_Eexp ./ 1e51; color="tab:blue", linestyle="--",
-                    label=raw"$E_{\rm exp}$ Heger+2002")
+    l3 = lines!(ax_e, heger_t, heger_Eexp ./ 1e51; color=:blue, linestyle=:dash,
+                label=L"E_{\rm exp}\ \mathrm{Heger{+}2002}")
 end
 if !isempty(heger_t2)
-    l4, = ax_e2.plot(heger_t2, heger_MNi; color="tab:orange", linestyle="--",
-                     label=raw"$M_{\rm Ni}$ Heger+2002")
+    l4 = lines!(ax_e2, heger_t2, heger_MNi; color=:orange, linestyle=:dash,
+                label=L"M_{\rm Ni}\ \mathrm{Heger{+}2002}")
 end
-ax_e.set_xlabel(raw"$t\;[\mathrm{s}]$")
-ax_e.set_ylabel(raw"$E_{\rm exp}\;[10^{51}\,\mathrm{erg}]$", color="tab:blue")
-ax_e2.set_ylabel(raw"$M_{\rm Ni}\;[M_\odot]$", color="tab:orange")
-ax_e.tick_params(axis="y", labelcolor="tab:blue")
-ax_e2.tick_params(axis="y", labelcolor="tab:orange")
-ax_e.set_title("Explosion diagnostics")
 
-# --- Bottom-right: RT mixing extent convergence ---
+text!(ax_e, 0.03, 0.97; text="(b)", space=:relative,
+      align=(:left, :top), fontsize=10, font=:bold)
+
+# Bottom-right: RT mixing extent convergence
+ax_rt = Axis(fig[2, 2],
+    xlabel = "Grid cells (total)",
+    ylabel = L"RT mixing depth $[10^9\,\mathrm{cm}]$",
+    title  = L"RT convergence at $t = 80$ s",
+    xscale = log10)
+
 res_vals = [128.0^2, 256.0^2, 512.0^2]
 valid = .!isnan.(res_depths)
-ax_rt.scatter(res_vals[valid], res_depths[valid] ./ 1e9;
-              marker="o", color="tab:blue", zorder=5, label="WENO5-Z (this work)")
+scatter!(ax_rt, res_vals[valid], res_depths[valid] ./ 1e9;
+         color=:blue, marker=:circle, markersize=10, label="WENO5-Z (this work)")
 if !isempty(gilmer_res)
-    ax_rt.scatter(gilmer_res, gilmer_depths ./ 1e9;
-                  marker="s", color="gray", facecolors="none", label="PPM (Gilmer+2017)")
+    scatter!(ax_rt, gilmer_res, gilmer_depths ./ 1e9;
+             color=:gray, marker=:rect, markersize=10,
+             strokecolor=:gray, strokewidth=1, label="PPM (Gilmer+2017)")
 end
-ax_rt.set_xscale("log")
-ax_rt.set_xlabel("Grid cells (total)")
-ax_rt.set_ylabel(raw"RT mixing depth $[10^9\,\mathrm{cm}]$")
-ax_rt.set_title("RT convergence at \$t = 80\$ s")
-ax_rt.legend(fontsize=8)
+axislegend(ax_rt; labelsize=8)
 
-# Label panels
-for (ax, lbl) in [(ax_map, "(a)"), (ax_e, "(b)"), (ax_rt, "(c)")]
-    ax.text(0.03, 0.97, lbl; transform=ax.transAxes, fontsize=10,
-            verticalalignment="top", fontweight="bold")
-end
+text!(ax_rt, 0.03, 0.97; text="(c)", space=:relative,
+      align=(:left, :top), fontsize=10, font=:bold)
 
-plt.savefig(FIG_OUT; bbox_inches="tight", dpi=200)
+# Column spacing
+colgap!(fig.layout, 1, 20)
+rowgap!(fig.layout, 1, 20)
+
+save(FIG_OUT, fig)
 @printf("Saved: %s\n", FIG_OUT)
-plt.close(fig)
