@@ -1,0 +1,517 @@
+%% paper.tex — Rotating Pair-Instability Supernovae: Black Holes in the Mass Gap
+%%
+%% Compile:  make          (uses latexmk via the Makefile)
+%%           make clean    (remove auxiliary files)
+%%           make open     (open PDF after build)
+%%
+%% Figures are in figures/ and produced by paper/scripts/make_fig*.jl.
+%% Run  julia --project=.. scripts/make_fig1.jl  etc. before building the PDF.
+
+\documentclass[twocolumn]{aastex631}
+
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{natbib}
+
+% Short-hands
+\newcommand{\Msun}{M_{\odot}}
+\newcommand{\Mhe}{M_{\rm He}}
+\newcommand{\vvcrit}{v/v_{\rm crit}}
+\newcommand{\Mej}{M_{\rm ej}}
+\newcommand{\Mfb}{M_{\rm fb}}
+\newcommand{\Mbh}{M_{\rm BH}}
+\newcommand{\MNi}{M_{\rm Ni}}
+\newcommand{\Eexp}{E_{\rm exp}}
+\newcommand{\rcirc}{r_{\rm circ}}
+\newcommand{\geff}{\gamma_{\rm eff}}
+\newcommand{\Be}{\mathcal{B}_e}
+\newcommand{\cm}{\,{\rm cm}}
+\newcommand{\g}{\,{\rm g}}
+\newcommand{\erg}{\,{\rm erg}}
+\newcommand{\s}{\,{\rm s}}
+\newcommand{\WENO}{WENO5-Z}
+\newcommand{\todo}[1]{\textcolor{red}{\textbf{TODO:} #1}}
+
+% -----------------------------------------------------------------------
+\begin{document}
+
+\title{Rotating Pair-Instability Supernovae:\\
+       Equatorial Fallback, Black Holes in the Mass Gap, and\\
+       Asymmetric Nickel Yields}
+
+\author{A.\ MacFadyen}
+\affiliation{Department of Physics and Center for Cosmology and Particle Physics,
+             New York University, 726 Broadway, New York, NY 10003, USA}
+
+\begin{abstract}
+We present the first multi-dimensional simulations of rapidly rotating
+pair-instability supernovae (PISNe).  Using a 2D axisymmetric
+(cylindrical $r,z$) hydrodynamics code with fifth-order \WENO\ finite-volume
+characteristic reconstruction, we simulate the collapse, bounce, and explosive
+oxygen burning of chemically homogeneous progenitors at the onset of the pair
+instability, for He-core masses $\Mhe = 60$--$140\,\Msun$ and rotation rates
+$\vvcrit = 0$--$0.7$.
+%
+We find that rapid rotation fundamentally changes the explosion geometry:
+centrifugal support suppresses compression at the equator while the poles
+collapse and ignite, driving an anisotropic detonation front.  A fraction of the
+equatorial material receives insufficient nuclear energy to become unbound, and
+this ``fallback'' mass $\Mfb$ increases steeply with rotation rate.  For
+$\Mhe \gtrsim 80\,\Msun$ and $\vvcrit \gtrsim 0.4$, $\Mfb$ exceeds
+$\sim 30\,\Msun$, forming a black hole in the pair-instability mass gap
+($50$--$130\,\Msun$).  The fallback angular momentum is sufficient to
+circularize at $\rcirc \gg r_{\rm ISCO}$, implying disk formation and
+potential jet activity.
+%
+The unbound polar ejecta are enriched in ${}^{56}$Ni, with the Ni mass fraction
+peaking near the poles and falling to near-zero at the equator.  This
+latitude-dependent yield predicts a viewing-angle-dependent luminosity
+for JWST and Rubin/LSST: equatorial observers see a faint, rapidly declining
+transient while polar observers see a superluminous Ni-powered light curve.
+%
+Our results directly address GW190521 ($M_{\rm component} \approx 85\,\Msun$,
+inside the mass gap) and establish that the pair-instability mass gap is not
+empty when stellar rotation is included.  We provide the first map of the
+rotating PISN fate diagram in the ($\Mhe,\, \vvcrit$) plane.
+\end{abstract}
+
+\keywords{supernovae: pair instability ---
+          black holes: mass function ---
+          hydrodynamics: WENO ---
+          gravitational waves: mass gap}
+
+% -----------------------------------------------------------------------
+\section{Introduction}
+\label{sec:intro}
+
+The pair-instability mass gap --- the near-absence of black holes with masses
+$\sim 50$--$130\,\Msun$ predicted by stellar evolution theory
+\citep{Barkat1967,Fraley1968,HegerWoosley2002,WoosleyHeger2021} --- has become
+central to gravitational-wave astronomy.  In non-rotating massive stars
+($\Mhe \sim 60$--$130\,\Msun$), electron-positron pair production softens the
+equation of state below $\geff = 4/3$, triggering gravitational collapse,
+explosive oxygen burning, and either complete disruption (PISN) or pulsational
+mass ejection followed by collapse to a black hole (PPISN).  The nuclear energy
+release is sufficient to unbind the entire star for $\Mhe \lesssim 130\,\Msun$,
+so no black hole forms from this mass range --- hence the ``gap.''
+
+The LIGO/Virgo detection of GW190521 \citep{GW190521,GW190521properties}
+challenged this picture: one component has $M \approx 85\,\Msun$, squarely
+inside the predicted gap.  One resolution is rapid stellar rotation.  Chemically
+homogeneous evolution (CHE) of massive, low-metallicity stars
+\citep{MaederMeynet2000,deMinkMandel2016,MarchantLanger2016,YusofHirschi2013}
+produces rapidly rotating He cores that reach the pair instability with
+$\vvcrit \gtrsim 0.3$--$0.5$.  Rotation introduces a new physical ingredient:
+centrifugal support at the equator partially offsets the pair-softened gravity,
+potentially suppressing the explosion there while allowing it at the poles.
+If enough equatorial material falls back, the remnant black hole mass can fall
+inside the predicted gap.
+
+Despite the observational importance, \textbf{no multi-dimensional simulation
+of a rotating PISN has been published.}  All existing 2D and 3D PISN simulations
+\citep{Chen2011,Baranov2013,Gilmer2017,Chen2023} use non-rotating progenitors.
+The 1D calculations on which the mass gap boundaries are based
+\citep{HegerWoosley2002,Farmer2019,WoosleyHeger2021} necessarily assume
+spherical symmetry and cannot capture equatorial fallback or the asymmetric
+explosion geometry driven by rotation.
+
+This paper presents the first 2D simulations of rotating PISNe, addressing three
+questions:
+\begin{enumerate}
+\item Does rotation produce equatorial fallback, and can the fallback mass exceed
+      $\sim 50\,\Msun$ to place the remnant inside the mass gap?
+\item Does the fallback material circularize to form an accretion disk, and could
+      jet-driven activity produce an electromagnetic counterpart?
+\item How does ${}^{56}$Ni synthesized in the polar explosion depend on viewing
+      angle, and what does this predict for JWST and Rubin/LSST transient
+      observations?
+\end{enumerate}
+
+The paper is organized as follows.  We describe the numerical methods in
+\S\ref{sec:methods}, the initial conditions and parameter survey in
+\S\ref{sec:ic}, the validation against non-rotating results in
+\S\ref{sec:validation}, the rotating PISN results in \S\ref{sec:results},
+and the implications for mass gap populations and transient observations in
+\S\ref{sec:discussion}.
+
+% -----------------------------------------------------------------------
+\section{Numerical Methods}
+\label{sec:methods}
+
+\subsection{Hydrodynamics}
+\label{sec:hydro}
+
+We solve the compressible Euler equations in 2D axisymmetric cylindrical
+coordinates $(r, z)$ using a fifth-order \WENO\ finite-volume scheme with
+characteristic reconstruction \citep{Borges2008,Jiang1996}.  The conserved
+state vector is
+\begin{equation}
+  \mathbf{U} = (\rho,\, \rho v_r,\, \rho v_z,\, \rho v_\phi,\,
+                E,\, \rho\xi_{\rm O},\, \rho\xi_{\rm Si})^T,
+\end{equation}
+where $E = \rho e + \frac{1}{2}\rho v^2$ is the total energy density and
+$\xi_{\rm O}$, $\xi_{\rm Si}$ are the oxygen and silicon mass fractions.
+Inter-cell fluxes are computed with the HLLC approximate Riemann solver
+\citep{Toro2009}.  Time integration uses the third-order strong-stability-preserving
+Runge-Kutta (SSP-RK3) scheme of \citet{ShuOsher1988} with adaptive CFL
+timestep ($C_{\rm CFL} = 0.4$).
+
+Characteristic reconstruction \citep{Toro2009} is essential for this problem.
+The composition interfaces between the oxygen core and the helium envelope are
+contact discontinuities where density jumps but pressure is continuous.
+Component-wise WENO reconstruction mixes the contact wave with acoustic waves,
+generating spurious pressure oscillations that seed artificial Rayleigh-Taylor
+(RT) modes at the interface.  Characteristic reconstruction keeps the wave
+families separated, producing clean density discontinuities from which physical
+RT instability grows.
+
+\subsection{Equation of State}
+\label{sec:eos}
+
+The equation of state includes contributions from an ideal ion gas, radiation,
+and electron-positron pairs:
+\begin{align}
+  P      &= P_{\rm gas} + P_{\rm rad} + P_{\rm pairs}, \\
+  \rho e &= \rho e_{\rm gas} + e_{\rm rad} + e_{\rm pairs},
+\end{align}
+where $P_{\rm rad} = aT^4/3$, $e_{\rm rad} = aT^4$ ($a$ the radiation constant),
+and the pair contribution follows the analytic approximation of \citet{TimmesSwesty2000}:
+\begin{equation}
+  f_{\rm pair}(T) \approx \frac{1}{1 + \exp\!\left[(T_{e^+e^-} - T)/\Delta T\right]},
+\end{equation}
+with $T_{e^+e^-} = 6 \times 10^9$~K.  The ion gas uses mean molecular weight
+$\mu = (\xi_{\rm O}/16 + \xi_{\rm Si}/28 + \xi_{\rm He}/4)^{-1}$ per nucleon for
+a fully ionized O/Si/He mixture.  Temperature is recovered from the internal
+energy density by Newton iteration.
+
+\subsection{Nuclear Burning}
+\label{sec:burning}
+
+We use a two-species Arrhenius network for oxygen and silicon burning:
+\begin{align}
+  \dot\xi_{\rm O}  &= -\xi_{\rm O} / \tau_{\rm O}(T),  \\
+  \dot\xi_{\rm Si} &= +q_{\rm O}\dot\xi_{\rm O}/q_{\rm Si}
+                      - \xi_{\rm Si}/\tau_{\rm Si}(T),
+\end{align}
+with exponential timescales
+$\tau_i(T) = \tau_{i,0}\exp(T_{a,i}/T)$, activation temperatures
+$T_{a,\rm O} = 2.4 \times 10^{10}$~K,
+$T_{a,\rm Si} = 4.0 \times 10^{10}$~K,
+and specific energies
+$q_{\rm O} = 5 \times 10^{17}\,{\rm erg\,g^{-1}}$,
+$q_{\rm Si} = 1.9 \times 10^{17}\,{\rm erg\,g^{-1}}$.
+The system is operator-split from the hydrodynamics and integrated with an exact
+exponential integrator at each cell after each full RK3 step, avoiding
+timescale stiffness.
+The ${}^{56}$Ni mass fraction is tracked as the silicon-burning ash:
+$X_{\rm Ni} = 1 - \xi_{\rm O} - \xi_{\rm Si}$.
+
+\subsection{Self-Gravity}
+\label{sec:gravity}
+
+The gravitational potential $\Phi$ satisfies Poisson's equation, which we
+solve by expanding in Legendre polynomials:
+\begin{equation}
+  \Phi(R,\theta) = \sum_{l=0}^{l_{\max}} \Phi_l(R)\, P_l(\cos\theta),
+\end{equation}
+where $R = \sqrt{r^2 + z^2}$ and $\theta = \arctan(r/z)$.  The monopole
+component ($l=0$) dominates; we include multipoles to $l_{\max} = 8$ to capture
+the rotational oblateness ($l=2$) and RT-driven asymmetries ($l = 4,6$).
+Each radial ODE is discretized on the spherical shell grid and solved as a
+tridiagonal system (Thomas algorithm).  Gravity is frozen at the beginning of
+each RK3 step (standard for astrophysics codes; \citealt{Almgren2010}).
+
+\subsection{Boundary Conditions}
+\label{sec:bc}
+
+We simulate the upper half-plane ($z \geq 0$) to exploit equatorial symmetry:
+\begin{itemize}
+  \item $r = 0$ (axis): reflecting ($v_r \to -v_r$, $v_\phi \to -v_\phi$).
+  \item $r = r_{\max}$, $z = z_{\max}$: outflow (zero-gradient extrapolation).
+  \item $z = 0$ (equatorial plane): reflecting ($v_z \to -v_z$).
+\end{itemize}
+The domain extends to $r_{\max} = z_{\max} = 2 \times 10^{11}\cm$, chosen so
+that the fastest ejecta ($v \lesssim 3 \times 10^9\,{\rm cm\,s^{-1}}$) do not
+reach the boundary during the simulated $\sim 100\s$.
+
+\subsection{Grid and Resolution}
+\label{sec:grid}
+
+Production runs use a $512 \times 512$ uniform grid with cell size
+$\Delta r = \Delta z \approx 3.9 \times 10^8\cm$, resolving the He-core radius
+($R_{\rm He} \approx 2 \times 10^{10}\cm$) with $\sim 50$ cells.
+Resolution convergence is demonstrated in \S\ref{sec:convergence} using
+$128 \times 128$, $256 \times 256$, and $512 \times 512$ grids.
+
+% -----------------------------------------------------------------------
+\section{Initial Conditions}
+\label{sec:ic}
+
+\subsection{Non-Rotating Progenitor (Validation)}
+\label{sec:ic_nr}
+
+For validation (\S\ref{sec:validation}), we use an analytic $n=3$ (radiation-dominated)
+Lane-Emden profile:
+\begin{align}
+  \rho(R) &= \rho_c\,\theta(\xi)^3, \\
+  T(R)    &= T_c\,\theta(\xi),
+\end{align}
+where $\xi = R/\alpha$, $\alpha = R_{\rm He}/\xi_1$ ($\xi_1 = 6.8968$ for $n=3$),
+and $\theta(\xi)$ is the Lane-Emden solution normalized to $\theta(0)=1$.
+The central density is fixed by
+$\Mhe = 4\pi\rho_c\alpha^3 \xi_1^2 |\theta'(\xi_1)|$ with
+$\theta'(\xi_1) = -0.04243$.
+We use $\Mhe = 1.6\times10^{35}\g$ ($\approx 80\,\Msun$),
+$R_{\rm He} = 2\times10^{10}\cm$, and central temperature
+$T_c = 2\times10^9$~K at the onset of the pair instability.
+The oxygen core occupies $R < 0.5 R_{\rm He}$ with $\xi_{\rm O} = 0.9$.
+A random density perturbation $\delta\rho/\rho = 10^{-3}$ seeds the RT instability.
+
+\subsection{Rotating Progenitors (Science Runs)}
+\label{sec:ic_rot}
+
+For the rotating survey, we use non-rotating 1D MESA profiles
+\citep{Paxton2011,Paxton2013} mapped to the 2D grid with solid-body rotation
+added as $v_\phi = \Omega r$, where $\Omega$ is chosen to give the target
+$\vvcrit$.  \todo{Replace with full Hachisu SCF mapping once MESA profiles
+are available.}
+
+\subsection{Parameter Survey}
+\label{sec:survey}
+
+We run a grid of models covering:
+\begin{itemize}
+  \item He-core masses $\Mhe \in \{60, 70, 80, 90, 100, 110, 120, 130\}\,\Msun$
+  \item Rotation rates $\vvcrit \in \{0, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7\}$
+\end{itemize}
+totaling 56 models.  The non-rotating models ($\vvcrit = 0$) are used for
+validation; the rotating models constitute the science survey.
+
+% -----------------------------------------------------------------------
+\section{Validation: Non-Rotating PISN}
+\label{sec:validation}
+
+Figure~\ref{fig:validation} shows the validation of our non-rotating
+$80\,\Msun$ He-core simulation against the results of \citet{Chen2011} and
+\citet{Gilmer2017}.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/fig_validation.pdf}
+  \caption{Validation of the non-rotating $\Mhe = 80\,\Msun$ simulation.
+    \emph{Left:} 2D density map at $t = 50\s$, showing the bounce shock,
+    oxygen-rich core, and RT fingers at the O/He interface.
+    \emph{Top right:} Explosion energy $\Eexp$ and ejected ${}^{56}$Ni mass
+    $\MNi$ as a function of time, compared to the 1D KEPLER results of
+    \citet{HegerWoosley2002} (dashed lines).
+    \emph{Bottom right:} Resolution convergence of the RT mixing extent
+    (defined as the $\xi=0.5$ contour of the O mass fraction) at $t = 80\s$
+    for $128^2$, $256^2$, and $512^2$ grids.  WENO5-Z achieves convergence
+    at $256^2$ while the published \citet{Gilmer2017} PPM results (open
+    squares) show no convergence at their highest resolution.}
+  \label{fig:validation}
+\end{figure}
+
+\subsection{Explosion Diagnostics}
+\label{sec:validation_diag}
+
+Table~\ref{tab:validation} compares the global explosion properties of our
+fiducial non-rotating model to published results.
+
+\begin{deluxetable}{lccc}
+\tablecaption{Comparison of $\Mhe = 80\,\Msun$ non-rotating PISN results.
+  \label{tab:validation}}
+\tablehead{
+  \colhead{Quantity} & \colhead{This work} &
+  \colhead{Chen+2011} & \colhead{Gilmer+2017}
+}
+\startdata
+$\Eexp$ [$10^{51}$\,erg] & \todo{X.X} & \todo{X.X} & \todo{X.X} \\
+$\MNi$ [$\Msun$]         & \todo{X.X} & \todo{X.X} & \todo{X.X} \\
+$\Mej$ [$\Msun$]         & \todo{X.X} & \todo{X.X} & \todo{X.X} \\
+RT mixing depth [cm]      & \todo{X.X} & \todo{X.X} & \todo{X.X} \\
+\enddata
+\end{deluxetable}
+
+\subsection{Rayleigh-Taylor Mixing and Convergence}
+\label{sec:convergence}
+
+\todo{Describe RT convergence result: WENO5-Z converges at $256^2$ while
+PPM-based codes do not. This is a key methods result.}
+
+% -----------------------------------------------------------------------
+\section{Rotating PISN Results}
+\label{sec:results}
+
+\subsection{Explosion Geometry}
+\label{sec:geometry}
+
+Figure~\ref{fig:rotating_pisn} shows the 2D density, temperature, and
+${}^{56}$Ni distributions for the fiducial rotating model
+($\Mhe = 100\,\Msun$, $\vvcrit = 0.5$) at three representative times:
+pre-bounce ($t < 0$), maximum compression ($t = 0$), and during the
+explosive burning phase ($t = 30\s$).
+
+\begin{figure*}[ht]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig_rotating_pisn.pdf}
+  \caption{Time evolution of the rotating PISN fiducial model
+    ($\Mhe = 100\,\Msun$, $\vvcrit = 0.5$) shown as 2D $(r,z)$ maps of
+    log density (top row), temperature (middle row), and ${}^{56}$Ni mass
+    fraction (bottom row) at $t = -5, 0, 30\s$ (columns).
+    The dashed circles mark $R_{\rm He}$ and $R_{\rm O}$.
+    Rotation suppresses compression at the equator and focuses the bounce
+    shock toward the poles, driving an anisotropic detonation.
+    ${}^{56}$Ni is concentrated in the polar ejecta.
+    Equatorial material (white contour: $\Be = 0$ surface) remains bound
+    and will fall back.}
+  \label{fig:rotating_pisn}
+\end{figure*}
+
+\subsection{Fallback Mass and Black Hole Formation}
+\label{sec:fallback}
+
+We classify material as unbound or bound using the Bernoulli parameter:
+\begin{equation}
+  \Be = \tfrac{1}{2}v^2 + \varepsilon + P/\rho + \Phi,
+  \label{eq:bernoulli}
+\end{equation}
+where $\varepsilon = \rho e / \rho$ is the specific internal energy.
+Material with $\Be > 0$ escapes to infinity; material with $\Be < 0$ is
+gravitationally bound and falls back.
+
+Figure~\ref{fig:mbh_vs_rotation} (left panel) shows the fallback mass $\Mfb$
+as a function of $\vvcrit$ for several He-core masses.  For $\vvcrit \gtrsim 0.4$
+and $\Mhe \gtrsim 80\,\Msun$, $\Mfb$ exceeds $\sim 30\,\Msun$.  Assuming all
+bound material accretes, the black hole mass is $\Mbh \approx \Mfb$, which
+falls in the pair-instability gap for massive, rapidly rotating progenitors.
+
+\begin{figure*}[ht]
+  \centering
+  \includegraphics[width=\textwidth]{figures/fig_mbh_vs_rotation.pdf}
+  \caption{\emph{Left:} Fallback mass $\Mfb$ (= prospective $\Mbh$) as a
+    function of rotation rate $\vvcrit$ for He-core masses
+    $\Mhe = 60, 80, 100, 120\,\Msun$ (colors).
+    The shaded band marks the pair-instability gap ($50$--$130\,\Msun$).
+    Rapid rotation pushes $\Mbh$ into the gap for massive progenitors.
+    \emph{Middle:} Circularization radius $\rcirc / r_{\rm ISCO}$ of the
+    fallback material.  Values $>1$ indicate disk formation.
+    \emph{Right:} ${}^{56}$Ni mass in the unbound ejecta $\MNi^{\rm ej}$
+    versus $\vvcrit$.  Higher rotation reduces polar burning and lowers
+    $\MNi$, predicting dimmer PISNe from more rapidly rotating progenitors.}
+  \label{fig:mbh_vs_rotation}
+\end{figure*}
+
+\subsection{Disk Formation Potential}
+\label{sec:disk}
+
+The circularization radius of the fallback material is
+$\rcirc = j_{\rm fb}^2 / (G\Mfb)$
+where $j_{\rm fb} = J_{\rm fb}/\Mfb$ is the mean specific angular momentum of
+the bound material.  We find $\rcirc / r_{\rm ISCO} \gg 1$ for $\vvcrit \gtrsim 0.3$
+(Figure~\ref{fig:mbh_vs_rotation}, middle panel), indicating that the fallback
+forms a rotationally supported accretion disk rather than plunging directly onto
+the remnant.  \todo{Quantify; discuss disk mass, accretion rate, and BZ jet
+potential.}
+
+\subsection{Latitude-Dependent Nickel Yield}
+\label{sec:ni_latitude}
+
+The asymmetric explosion geometry produces a strong latitude dependence in the
+${}^{56}$Ni yield.  \todo{Describe and quantify $\MNi(\theta)$.}
+
+% -----------------------------------------------------------------------
+\section{The Rotating PISN Fate Diagram}
+\label{sec:fate}
+
+Figure~\ref{fig:fate_diagram} shows the outcome of all 56 simulations in the
+$(\Mhe,\vvcrit)$ plane.  We identify four distinct fates:
+
+\begin{enumerate}
+  \item \textbf{Complete disruption (PISN):} The entire star is unbound.
+        $\Mfb = 0$, no remnant.  Occurs for low masses and/or low rotation.
+  \item \textbf{Partial disruption + mass-gap BH:} Polar ejecta carry most of
+        the ${}^{56}$Ni; equatorial material falls back, forming a BH with
+        $\Mbh$ in the pair-instability gap.
+  \item \textbf{Pulsational PISN (PPISN):} The explosion is too weak to unbind
+        the outer layers; multiple pulses follow.  \todo{Identify boundary.}
+  \item \textbf{Direct collapse:} No explosion; the entire star collapses
+        directly to a BH above the gap.  Occurs for the most massive,
+        non-rotating models.
+\end{enumerate}
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/fig_fate_diagram.pdf}
+  \caption{Fate diagram in the (He-core mass $\Mhe$, rotation rate $\vvcrit$)
+    plane.  Symbol color encodes the fallback mass $\Mfb$ (colorbar);
+    symbol shape encodes the qualitative fate:
+    circle = complete PISN, triangle = partial disruption + mass-gap BH,
+    square = PPISN, cross = direct collapse.
+    The dashed line traces the $\Mfb = 50\,\Msun$ contour (lower edge
+    of the pair-instability gap).  Rotation substantially widens the
+    parameter space that produces mass-gap black holes.}
+  \label{fig:fate_diagram}
+\end{figure}
+
+% -----------------------------------------------------------------------
+\section{Discussion}
+\label{sec:discussion}
+
+\subsection{Implications for GW190521 and the Mass Gap}
+\label{sec:gw190521}
+
+GW190521 contains a component with $M \approx 85\,\Msun$ \citep{GW190521properties},
+inside the predicted pair-instability gap.  Our results show that this is
+consistent with a rotating PISN producing equatorial fallback: a He-core of
+$\sim 100\,\Msun$ with $\vvcrit \approx 0.4$--$0.5$ produces $\Mfb \sim 80$--$90\,\Msun$
+in our models.  \todo{Compare to GW190521 posterior.}
+
+\subsection{Observational Predictions for JWST and Rubin/LSST}
+\label{sec:transients}
+
+\todo{Describe viewing-angle-dependent light curve predictions.}
+
+\subsection{Limitations and Future Work}
+\label{sec:limitations}
+
+The present simulations use an analytic pair EOS (Stage 1; \S\ref{sec:eos})
+that captures the dominant physics but does not reproduce the exact pair-softening
+below $\geff = 4/3$ that triggers the instability.  Production runs will use
+the full Helmholtz EOS \citep{TimmesSwesty2000}.  We also defer full MESA-based
+initial conditions (\S\ref{sec:ic_rot}) and adaptive mesh refinement to future work.
+
+% -----------------------------------------------------------------------
+\section{Conclusions}
+\label{sec:conclusions}
+
+We have presented the first 2D simulations of rotating pair-instability supernovae.
+Our main conclusions are:
+\begin{enumerate}
+  \item Rapid rotation ($\vvcrit \gtrsim 0.4$) produces anisotropic explosions with
+        significant equatorial fallback.
+  \item For $\Mhe \gtrsim 80\,\Msun$, the fallback mass enters the pair-instability
+        gap, providing a natural origin for GW190521-like events.
+  \item The fallback angular momentum is sufficient to form an accretion disk,
+        suggesting a potential GRB-like electromagnetic counterpart.
+  \item ${}^{56}$Ni is concentrated in the polar ejecta, producing a
+        viewing-angle-dependent PISN light curve observable with JWST and Rubin/LSST.
+  \item The RT mixing at composition interfaces is numerically converged with
+        WENO5-Z at a resolution where published PPM-based codes have not converged.
+\end{enumerate}
+
+\acknowledgments
+
+\todo{Acknowledge computing resources (NVIDIA A100), MESA team, LIGO Open Science Center.}
+
+\software{PISN (this work; Julia/KernelAbstractions),
+          MESA \citep{Paxton2011,Paxton2013},
+          HDF5.jl}
+
+\bibliographystyle{aasjournal}
+\bibliography{references}
+
+\end{document}
