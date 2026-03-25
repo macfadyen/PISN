@@ -7,6 +7,8 @@ using Printf   # stdlib — always available
     include("test_weno5z.jl")
     include("test_riemann.jl")
     include("test_sod.jl")
+    include("test_rt.jl")
+    include("test_rotating_equil.jl")
 end
 
 @testset "PISN Phase 2 test suite" begin

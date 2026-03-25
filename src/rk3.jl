@@ -93,10 +93,12 @@ end
 
 Perform one SSP-RK3 timestep in-place.
 - `W`    : primitive variable buffer (NQW×nr_g×nz_g); updated at each stage.
-- `bp`   : `BurningParams` (or `nothing` to skip burning).
-- `grav` : `GravityState` (or `nothing` to skip gravity).
-           Gravity is evaluated from `U` at the start of the step and held
-           frozen across all three sub-stages.
+- `bp`          : `BurningParams` (or `nothing` to skip burning).
+- `grav`        : `GravityState` (or `nothing` to skip gravity).
+                  Gravity is evaluated from `U` at the start of the step and held
+                  frozen across all three sub-stages.
+- `update_grav` : If `false`, skip `update_gravity!` (use pre-filled grav arrays as-is).
+                  Useful for frozen external gravity fields (e.g. RT instability tests).
 U is updated; U1, U2, dU, Fr, Fz, W are work buffers.
 """
 function rk3_step!(U::AbstractArray{T,3},
@@ -112,6 +114,7 @@ function rk3_step!(U::AbstractArray{T,3},
                    gamma::T=grid.gamma;
                    bp=nothing,
                    grav=nothing,
+                   update_grav::Bool=true,
                    rho_floor::T=T(1e-30),
                    P_floor::T=T(1e-40)) where {T}
 
@@ -122,7 +125,7 @@ function rk3_step!(U::AbstractArray{T,3},
     nz_g = nz + 2*ng
 
     # Gravity: update once from Uⁿ (frozen during RK sub-stages)
-    if grav !== nothing
+    if grav !== nothing && update_grav
         update_gravity!(grav, U, grid)
     end
 
@@ -210,6 +213,7 @@ end
 Evolve U from t=0 to t=t_end using SSP-RK3 with adaptive CFL timestepping.
 If `bp` is a `BurningParams`, operator-split nuclear burning is applied each step.
 If `grav` is a `GravityState`, monopole+multipole self-gravity is applied each step.
+If `update_grav=false`, the grav arrays are used as-is each step (frozen external gravity).
 If output_every > 0, calls output_fn(U, t, step) every output_every steps.
 Returns the time reached.
 """
@@ -221,6 +225,7 @@ function evolve!(U::AbstractArray{T,3},
                  gamma::T=grid.gamma,
                  bp=nothing,
                  grav=nothing,
+                 update_grav::Bool=true,
                  output_every::Int=0,
                  output_fn=nothing,
                  rho_floor::T=T(1e-30),
@@ -238,7 +243,7 @@ function evolve!(U::AbstractArray{T,3},
         dt = cfl_dt(U, grid, cfl; gamma=gamma)
         dt = min(dt, t_end - t)
         rk3_step!(U, U1, U2, dU, Fr, Fz, W, grid, bc, dt, gamma;
-                  bp=bp, grav=grav,
+                  bp=bp, grav=grav, update_grav=update_grav,
                   rho_floor=rho_floor, P_floor=P_floor)
         t    += dt
         step += 1
